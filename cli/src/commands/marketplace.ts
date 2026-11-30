@@ -6,6 +6,7 @@ import { loadCatalog, catalogTargetPath, readCatalogFile, writeCatalogFile, Cata
 import { openDb, findBySourceListingId, getItem } from "../db.js";
 import { importFile } from "../importer.js";
 import { gitUserName } from "../util.js";
+import { recordHit } from "../ledger.js";
 
 export function registerMarketplaceCommands(
   program: Command,
@@ -56,6 +57,7 @@ export function registerMarketplaceCommands(
       const db = openDb(p);
       const already = findBySourceListingId(db, listingId);
       if (already) {
+        if (opts.domain) recordHit(p, opts.domain, already.id, already.title);
         console.log(`Already in library as "${already.title}" (${already.id}).`);
         return;
       }
@@ -70,6 +72,7 @@ export function registerMarketplaceCommands(
           owners: [gitUserName()],
           sourceListingId: listingId,
         });
+        if (opts.domain) recordHit(p, opts.domain, item.id, item.title);
         console.log(`Subscribed "${item.title}" (${item.id}) from local file.`);
         return;
       }
@@ -93,6 +96,7 @@ export function registerMarketplaceCommands(
             owners: [gitUserName()],
             sourceListingId: listingId,
           });
+          if (opts.domain) recordHit(p, opts.domain, item.id, item.title);
           console.log(`Subscribed "${item.title}" (${item.id}) fetched from ${entry.sourceUrl}.`);
         } catch (e) {
           console.error(`Error: failed to fetch ${entry.sourceUrl}: ${(e as Error).message}`);

@@ -87,27 +87,34 @@ Global flags (any command): `--library <path>`, `--catalog <path>`.
 - `items toc <id1>[,<id2>,<id3>] [--json]` — prints stored table of contents
   for up to 3 ids; errors if more are given; prints "No table of contents
   available" per id if none is stored.
-- `items read "<id>:<range>[,<id2>:<range2>...]" [--json]` — range is `1-3`
-  or `1,4,7` (or a mix). Output is `Version: <n>` followed by
+- `items read "<id>:<range>[,<id2>:<range2>...]" [--pages <range>] [--page <n>] [--part <n>] [--json]` —
+  range is `1-3` or `1,4,7` (or a mix). `--pages`/`--page` apply a range to
+  ids that have no inline range. `--part` is accepted for compatibility; follow
+  the Next line instead. Output is `Version: <n>` followed by
   `--- Page N ---` blocks. Capped at 50 pages per call and a 20,000-byte
   output budget; if either limit is hit, output is truncated at the last full
   page boundary and a final line is printed:
   `Stopped after page <N>. Next: items read "<id>:<nextRange>"`.
+- `items create <title> [--file <path>] [--content <text>] [--description <d>] [--author <a>]` —
+  creates a Markdown book. Every top-level `# ` heading starts a new page; with
+  no content the book has one empty page named after the title.
 - `items import <filePath> [--title <t>] [--author <a>] [--as <name>]` —
   extracts text (PDF via `pdf-parse`, markdown by splitting on top-level `# `
   headings), writes the page cache, and inserts an `items` row at `version=1`.
   A naive TOC is derived from markdown headings (PDFs currently get no TOC —
   `pdf-parse` doesn't expose outline data in this build). Owner defaults to
   `git config user.name`, override with `--as`.
-- `items put <id> --page <n> --content <text|@file> --expect-version <v>` —
-  overwrites one page. Snapshots the current version into history first, then
-  checks `--expect-version` against the stored version; on mismatch, exits 1
-  with `VERSION_CONFLICT: expected <v>, current is <actual>` on stderr and
-  writes nothing. On success, bumps the version.
-- `items append <id> --heading "<text>" --content <text|@file> --expect-version <v>` —
-  adds a new page at the end. Same version-conflict handling as `put`. Fails
-  with `HEADING_IN_USE` if an existing page already starts with that exact
-  heading text.
+- `items put <id>[:<page>] [--page <n>] [--file <path>] [--content <text>] [--expect-version <v>]` —
+  replaces one page when a page is named, or the whole document when it is not.
+  A page write whose content has several top-level `# ` headings replaces that
+  page with several pages and shifts the rest. Snapshots the current version
+  into history first, then checks `--expect-version` when provided; on mismatch,
+  exits 1 with `VERSION_CONFLICT: expected <v>, current is <actual>` on stderr
+  and writes nothing. On success, bumps the version.
+- `items append <id> [--file <path>] [--content <text>] [--heading "<text>"] [--prepend] [--expect-version <v>]` —
+  adds page(s) at the end (`--prepend` for the start). File content is split on
+  top-level `# ` headings, so one file can add several pages. Same version
+  handling as `put`.
 - `items history <id>` — lists versions as `v<n> | <timestamp> | pages
   changed: <...>`, from the manifest maintained in
   `history/<id>/manifest.json`.
@@ -169,7 +176,8 @@ Global flags (any command): `--library <path>`, `--catalog <path>`.
 - `marketplace subscribe <listingId> [--domain <d>] [--title <t>] [--file <path>] [--allow-network]` —
   with `--file`, copies the local file into `<library>/books/` and imports it
   using the catalog entry's metadata. With `--allow-network`, fetches the
-  catalog entry's `sourceUrl` via `fetch` and imports the response. With
+  catalog entry's `sourceUrl` via `fetch` and imports the response. `--domain`
+  records a ledger hit for that domain against the imported item. With
   neither flag, nothing is fetched: it prints the `sourceUrl` and a
   "no network, use --file or --allow-network" message, exit 0. If the listing
   was already subscribed (tracked via `source_listing_id` on the item), it
@@ -201,6 +209,9 @@ several Project Gutenberg public-domain classics) — metadata and a
 
 ### librarian
 
+- `librarian ledger show [--render] [--json]` — prints the local ledger.
+  `--render` prints the `EXPLORED` block agents read at task start, one row per
+  domain: `<domain> | <outcome> | <book or -> | missStreak=<n>`.
 - `librarian ledger record --domain <d> --outcome hit --book <id> --title <t>` —
   upserts a "hit" entry for the normalized domain in `ledger.json`
   (`missStreak` reset to 0).

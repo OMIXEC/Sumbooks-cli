@@ -4,15 +4,35 @@ import { Command } from "commander";
 import { LibPaths, ensureLibLayout, pageFile, itemPagesDir, versionDir } from "../paths.js";
 import { openDb, getItem, listItems, upsertItem, Item } from "../db.js";
 import { importFile, writePages } from "../importer.js";
-import { extractFile } from "../extract.js";
+import { extractFile, splitMarkdown, TocEntry } from "../extract.js";
 import { snapshotCurrentVersion, appendManifest, restoreVersionPages, readManifest } from "../history.js";
 import { resolveContentArg, gitUserName } from "../util.js";
+import crypto from "node:crypto";
 import { parseReadSpec, buildReadOutput, PageSpec } from "../read.js";
 import { addRequest, readRequests, writeRequests } from "../requests.js";
 import { checkExpectedVersion } from "../versioncheck.js";
 import { addBookGap, readBookGaps, writeBookGaps } from "../bookgaps.js";
 
 const PAGE_SIZE = 20;
+
+function readPageTexts(p: LibPaths, id: string): string[] {
+  const dir = itemPagesDir(p, id);
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((f) => /^\d+\.txt$/.test(f))
+    .sort((a, b) => parseInt(a, 10) - parseInt(b, 10))
+    .map((f) => fs.readFileSync(path.join(dir, f), "utf8"));
+}
+
+function tocFromPageTexts(pages: string[]): string | null {
+  const toc: TocEntry[] = [];
+  pages.forEach((text, i) => {
+    const heading = /^# (.+)$/m.exec(text);
+    if (heading) toc.push({ title: heading[1].trim(), page: i + 1 });
+  });
+  return toc.length > 0 ? JSON.stringify(toc) : null;
+}
 
 export function registerItemsCommands(program: Command, getPaths: () => LibPaths) {
   const items = program.command("items");
@@ -81,10 +101,20 @@ export function registerItemsCommands(program: Command, getPaths: () => LibPaths
   items
     .command("read")
     .argument("<spec>", '"<id>:<range>[,<id2>:<range2>...]"')
+    .option("--pages <range>", "page range applied to ids without an inline range, e.g. 3-7")
+    .option("--page <n>", "read one page")
+    .option("--part <n>", "accepted for compatibility; follow the Next line instead")
     .option("--json", "JSON output")
     .action((spec, opts) => {
       const p = getPaths();
       const db = openDb(p);
+      const range = opts.pages ?? (opts.page ? String(opts.page) : null);
+      if (range) {
+        spec = spec
+          .split(",")
+          .map((segment: string) => (segment.includes(":") ? segment.trim() : `${segment.trim()}:${range}`))
+          .join(",");
+      }
       let specs: PageSpec[];
       try {
         specs = parseReadSpec(spec);
@@ -139,47 +169,132 @@ export function registerItemsCommands(program: Command, getPaths: () => LibPaths
     });
 
   items
-    .command("put")
-    .argument("<id>")
-    .requiredOption("--page <n>")
-    .requiredOption("--content <text>")
-    .requiredOption("--expect-version <v>")
-    .action((id, opts) => {
+    .command("create")
+    .argument("<title>")
+    .option("--file <file>", "whole book; every top-level `# ` heading starts a new page")
+    .option("--content <text>")
+    .option("--description <description>")
+    .option("--author <author>")
+    .action((title, opts) => {
       const p = getPaths();
       const db = openDb(p);
+      const raw = opts.file
+        ? fs.readFileSync(opts.file, "utf8")
+        : opts.content
+          ? resolveContentArg(opts.content)
+          : `# ${title}\n`;
+      const { pages } = splitMarkdown(raw);
+      const texts = pages.map((page) => page.text);
+      const id = crypto.randomUUID().slice(0, 8);
+      const item: Item = {
+        id,
+        title,
+        author: opts.author ?? null,
+        page_count: texts.length,
+        health: "ok",
+        shelves: JSON.stringify([]),
+        source_path: null,
+        description: opts.description ?? null,
+        toc_json: tocFromPageTexts(texts),
+        version: 1,
+        imported_at: new Date().toISOString(),
+        owners_json: JSON.stringify([gitUserName()]),
+        source_listing_id: null,
+      };
+      writePages(p, id, pages);
+      upsertItem(db, p, item);
+      console.log(`Created ${id}: "${title}" (${texts.length} pages, version 1)`);
+    });
+
+  items
+    .command("put")
+    .argument("<target>", "<id> or <id>:<page>")
+    .option("--page <n>")
+    .option("--file <file>", "content comes from a file instead of --content")
+    .option("--content <text>")
+    .option("--expect-version <v>")
+    .action((target, opts) => {
+      const p = getPaths();
+      const db = openDb(p);
+      const idx = target.lastIndexOf(":");
+      const id = idx > 0 ? target.slice(0, idx) : target;
+      const inlinePage = idx > 0 ? parseInt(target.slice(idx + 1), 10) : null;
       const it = getItem(db, id);
       if (!it) {
         console.error(`Error: item not found: ${id}`);
         process.exitCode = 1;
         return;
       }
-      const expectVersion = parseInt(opts.expectVersion, 10);
-      const versionCheck = checkExpectedVersion(it.version, expectVersion);
-      if (!versionCheck.ok) {
-        console.error(versionCheck.message);
+      if (opts.expectVersion !== undefined) {
+        const expectVersion = parseInt(opts.expectVersion, 10);
+        const versionCheck = checkExpectedVersion(it.version, expectVersion);
+        if (!versionCheck.ok) {
+          console.error(versionCheck.message);
+          process.exitCode = 1;
+          return;
+        }
+      }
+      const raw = opts.file
+        ? fs.readFileSync(opts.file, "utf8")
+        : opts.content
+          ? resolveContentArg(opts.content)
+          : null;
+      if (raw === null) {
+        console.error("Error: provide --file or --content.");
         process.exitCode = 1;
         return;
       }
-      const pageNum = parseInt(opts.page, 10);
-      const content = resolveContentArg(opts.content);
+      const pageNum = inlinePage ?? (opts.page ? parseInt(opts.page, 10) : null);
+      const { pages: parsedPages } = splitMarkdown(raw);
+      const newPages = parsedPages.map((page) => page.text);
 
       snapshotCurrentVersion(p, id, it.version);
-      fs.mkdirSync(itemPagesDir(p, id), { recursive: true });
-      fs.writeFileSync(pageFile(p, id, pageNum), content, "utf8");
-
-      const newVersion = it.version + 1;
-      const updated: Item = { ...it, version: newVersion };
+      let changedPages: number[];
+      let updated: Item;
+      if (pageNum !== null) {
+        const existing = readPageTexts(p, id);
+        if (newPages.length <= 1) {
+          while (existing.length < pageNum) existing.push(`# Page ${existing.length + 1}`);
+          existing[pageNum - 1] = newPages[0] ?? "";
+          changedPages = [pageNum];
+        } else {
+          existing.splice(pageNum - 1, 1, ...newPages);
+          changedPages = newPages.map((_, i) => pageNum + i);
+        }
+        writePages(p, id, existing.map((text) => ({ text })));
+        updated = {
+          ...it,
+          version: it.version + 1,
+          page_count: existing.length,
+          toc_json: tocFromPageTexts(existing),
+        };
+      } else {
+        writePages(p, id, newPages.map((text) => ({ text })));
+        changedPages = newPages.map((_, i) => i + 1);
+        updated = {
+          ...it,
+          version: it.version + 1,
+          page_count: newPages.length,
+          toc_json: tocFromPageTexts(newPages),
+        };
+      }
       upsertItem(db, p, updated);
-      appendManifest(p, id, { version: newVersion, timestamp: new Date().toISOString(), changedPages: [pageNum] });
-      console.log(`Updated ${id} page ${pageNum}. New version: ${newVersion}`);
+      appendManifest(p, id, {
+        version: updated.version,
+        timestamp: new Date().toISOString(),
+        changedPages,
+      });
+      console.log(`Updated ${id}. New version: ${updated.version}`);
     });
 
   items
     .command("append")
     .argument("<id>")
-    .requiredOption("--heading <text>")
-    .requiredOption("--content <text>")
-    .requiredOption("--expect-version <v>")
+    .option("--heading <text>")
+    .option("--file <file>", "one or more pages; every top-level `# ` heading starts a new page")
+    .option("--content <text>")
+    .option("--prepend", "insert at the start instead of the end")
+    .option("--expect-version <v>")
     .action((id, opts) => {
       const p = getPaths();
       const db = openDb(p);
@@ -189,35 +304,47 @@ export function registerItemsCommands(program: Command, getPaths: () => LibPaths
         process.exitCode = 1;
         return;
       }
-      const expectVersion = parseInt(opts.expectVersion, 10);
-      const versionCheck = checkExpectedVersion(it.version, expectVersion);
-      if (!versionCheck.ok) {
-        console.error(versionCheck.message);
-        process.exitCode = 1;
-        return;
-      }
-      const dir = itemPagesDir(p, id);
-      fs.mkdirSync(dir, { recursive: true });
-      const existingPages = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".txt")) : [];
-      for (const f of existingPages) {
-        const text = fs.readFileSync(path.join(dir, f), "utf8");
-        if (text.startsWith(opts.heading)) {
-          console.error(`HEADING_IN_USE: a page already starts with "${opts.heading}"`);
+      if (opts.expectVersion !== undefined) {
+        const expectVersion = parseInt(opts.expectVersion, 10);
+        const versionCheck = checkExpectedVersion(it.version, expectVersion);
+        if (!versionCheck.ok) {
+          console.error(versionCheck.message);
           process.exitCode = 1;
           return;
         }
       }
-      const content = resolveContentArg(opts.content);
-      const newPageNum = existingPages.length + 1;
+      const raw = opts.file
+        ? fs.readFileSync(opts.file, "utf8")
+        : opts.content
+          ? resolveContentArg(opts.content)
+          : null;
+      if (raw === null) {
+        console.error("Error: provide --file or --content.");
+        process.exitCode = 1;
+        return;
+      }
+      const { pages } = splitMarkdown(raw);
+      const parsedTexts = pages.map((page) => page.text);
+      const additions =
+        opts.heading && parsedTexts.length === 1 ? [`${opts.heading}\n${parsedTexts[0]}`] : parsedTexts;
+      const existing = readPageTexts(p, id);
+      const all = opts.prepend ? [...additions, ...existing] : [...existing, ...additions];
 
       snapshotCurrentVersion(p, id, it.version);
-      fs.writeFileSync(pageFile(p, id, newPageNum), `${opts.heading}\n${content}`, "utf8");
-
-      const newVersion = it.version + 1;
-      const updated: Item = { ...it, version: newVersion, page_count: newPageNum };
+      writePages(p, id, all.map((text) => ({ text })));
+      const updated: Item = {
+        ...it,
+        version: it.version + 1,
+        page_count: all.length,
+        toc_json: tocFromPageTexts(all),
+      };
       upsertItem(db, p, updated);
-      appendManifest(p, id, { version: newVersion, timestamp: new Date().toISOString(), changedPages: [newPageNum] });
-      console.log(`Appended page ${newPageNum} to ${id}. New version: ${newVersion}`);
+      appendManifest(p, id, {
+        version: updated.version,
+        timestamp: new Date().toISOString(),
+        changedPages: additions.map((_, i) => (opts.prepend ? i + 1 : existing.length + i + 1)),
+      });
+      console.log(`Updated ${id}. New version: ${updated.version}`);
     });
 
   items

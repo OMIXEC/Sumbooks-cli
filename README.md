@@ -22,12 +22,22 @@ agents/               — the 4 Claude Code subagents: librarian, item-reader,
                          book-writer, book-enricher
 bundle-metadata.json
 variants/
-  codex/              — same behavior ported to Codex (.toml agents, modes,
-                         AGENTS.fragment.md)
-  github-copilot/     — same, ported to Copilot (.agent.md agents, modes,
-                         AGENTS.fragment.md)
+  codex/              — same behavior ported to Codex (full .toml agents, full
+                         modes, AGENTS.fragment.md)
+  github-copilot/     — same, ported to Copilot (full .agent.md agents, full
+                         modes, AGENTS.fragment.md)
+  generic/            — modes for hosts without subagents (Cursor, Gemini CLI,
+                         Grok)
 cli/                  — the `sumbooks` CLI (Node/TypeScript) — see
                          cli/README.md for the full command reference
+scripts/              — build-variants.mjs regenerates the Codex/Copilot files
+```
+
+The Codex and Copilot agent files and skill variants are generated from
+`agents/` and `SKILL.md`:
+
+```bash
+node scripts/build-variants.mjs
 ```
 
 ## Install
@@ -47,14 +57,20 @@ Or just symlink/copy this repo's root (minus `cli/`) into your plugins path —
 `SKILL.md` and `agents/` load the same way either way.
 
 **Codex** — copy `variants/codex/agents/*.toml` into your Codex agent config
-directory, merge `variants/codex/AGENTS.fragment.md` into your project's
-`AGENTS.md`, and pick one of `variants/codex/modes/{always,smart,ask}.md` as
-your working default.
+directory, copy `variants/codex/SKILL.md` into your Codex skills directory, merge
+`variants/codex/AGENTS.fragment.md` into your project's `AGENTS.md`, and pick one
+of `variants/codex/modes/{always,smart,ask}.md` as your working default.
 
-**GitHub Copilot** — copy `variants/github-copilot/agents/*.agent.md` into
-your repo's Copilot custom-agent directory, merge
-`variants/github-copilot/AGENTS.fragment.md` into your `AGENTS.md`/Copilot
-instructions, and pick a mode from `variants/github-copilot/modes/`.
+**GitHub Copilot** — copy `variants/github-copilot/agents/*.agent.md` into your
+Copilot custom-agent directory, copy `variants/github-copilot/SKILL.md` into your
+Copilot skills directory, merge `variants/github-copilot/AGENTS.fragment.md` into
+your `AGENTS.md`/Copilot instructions, and pick a mode from
+`variants/github-copilot/modes/`.
+
+**Cursor / Gemini CLI / Grok** — copy `variants/generic/modes/<mode>.md` into the
+host's standing instructions file, and `SKILL.md` into its skills directory if it
+supports skills. These hosts have no subagents, so the mode does the librarian
+and reader work inline.
 
 ## Quickstart
 

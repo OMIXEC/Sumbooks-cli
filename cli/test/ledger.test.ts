@@ -2,8 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { Command } from "commander";
 import { libPaths } from "../src/paths.js";
 import { recordGap, recordHit } from "../src/ledger.js";
+import { registerLibrarianCommands } from "../src/commands/librarian.js";
 
 let tmpRoot: string;
 
@@ -31,5 +33,23 @@ describe("ledger missStreak", () => {
     const ledger = recordHit(p, "rust", "book1", "The Rust Book");
     expect(ledger.domains["rust"].missStreak).toBe(0);
     expect(ledger.domains["rust"].outcome).toBe("hit");
+  });
+
+  it("renders the EXPLORED block for agents", async () => {
+    const p = libPaths(tmpRoot);
+    recordHit(p, "rust", "book1", "The Rust Book");
+    const logs: string[] = [];
+    const original = console.log;
+    console.log = (...args: unknown[]) => logs.push(args.join(" "));
+    try {
+      const program = new Command();
+      registerLibrarianCommands(program, () => p);
+      await program.parseAsync(["node", "cli", "librarian", "ledger", "show", "--render"]);
+    } finally {
+      console.log = original;
+    }
+    const out = logs.join("\n");
+    expect(out).toContain("EXPLORED");
+    expect(out).toContain("rust | hit | book1 | missStreak=0");
   });
 });
